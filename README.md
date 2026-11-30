@@ -11,7 +11,7 @@ A GNOME Shell extension that adds beautifully rotating CPU and GPU fan icons to 
 * **Dynamic Color Thresholds:** Temperatures are rendered with dynamic color thresholds (Green = Cool, Yellow = Warm, Red = Hot) both in the panel and the dropdown menu for instant thermal awareness at a glance.
 * **True System Temperature:** Replaces cluttered temperature numbers with a single, highly stable, mathematically weighted "System Temperature" calculated using a Category-Weighted Root Mean Square (RMS). Critical components like the CPU/GPU carry heavy weights, giving you the ultimate thermal summary of your machine in a single clean metric alongside a sleek GNOME temperature icon.
 * **Fluid Rotation Physics:** Fan animation speeds are mapped proportionally to your live hardware RPM.
-* **Choose Your Sensors:** Toggle a detected fan or temperature to show it in the top bar. The System Temperature RMS can be toggled separately and always uses every detected temperature sensor. Your selections are remembered.
+* **Choose Your Sensors:** Toggle any detected fan or temperature sensor to show it in the top bar (the first two active fans and System Temperature RMS are enabled by default). The System Temperature RMS can be toggled separately and always uses every detected temperature sensor. Your selections are remembered.
 * **Built for GNOME 46+:** Fully modernized using ESM module imports.
 
 ## Performance & Optimizations
@@ -40,3 +40,6 @@ glib-compile-schemas schemas
 ```
 2. Log out and log back in (required on Wayland).
 3. Enable the extension via the **Extensions** app or GNOME Tweaks.
+
+## License
+Licensed under the GNU General Public License v2.0 or later (`GPL-2.0-or-later`). See [LICENSE](LICENSE) for the full text.

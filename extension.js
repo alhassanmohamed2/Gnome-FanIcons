@@ -23,7 +23,6 @@ class FanIndicator extends PanelMenu.Button {
 
         this._box = new St.BoxLayout({
             style_class: 'panel-status-indicators-box',
-            orientation: Clutter.Orientation.HORIZONTAL,
         });
         this.add_child(this._box);
 
@@ -33,7 +32,9 @@ class FanIndicator extends PanelMenu.Button {
         this._uiFanMap = new Map();
         this._uiTempMap = new Map();
         this._panelTempMap = new Map();
+        this._panelTempIcon = null;
         this._panelTempsLabel = null;
+        this._uiSysTemp = null;
         this._fp = '';
         this._uiReady = false;
         this._sensorsOk = true;
@@ -42,17 +43,18 @@ class FanIndicator extends PanelMenu.Button {
         this._rotLoopId = null;
         this._rotRunning = false;
         this._dead = false;
+        this._syncing = false;
         this._lastFans = [];
         this._lastTemps = [];
 
-        this._selectionChangedId = this._settings.connect(
-            'changed', () => {
-                if (this._dead ||
-                    (this._lastFans.length === 0 && this._lastTemps.length === 0))
-                    return;
-                this._rebuildUi(this._lastFans, this._lastTemps);
-                this._manageRotation();
-            });
+        this._selectionChangedId = this._settings.connect('changed', () => {
+            if (this._dead || this._syncing ||
+                (this._lastFans.length === 0 && this._lastTemps.length === 0))
+                return;
+            this._syncMenuSwitches();
+            this._rebuildPanel(this._lastFans, this._lastTemps);
+            this._manageRotation();
+        });
 
         this._pollId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, POLL_MS, () => {
             if (this._dead) return GLib.SOURCE_REMOVE;
@@ -223,12 +225,14 @@ class FanIndicator extends PanelMenu.Button {
 
         if (this._dead) return;
 
-        // New installations start by showing every detected fan. After that,
-        // the user's chosen keys are left untouched, even if hardware
-        // temporarily disappears.
         if (fans.length > 0 && !this._settings.get_boolean('selection-initialized')) {
-            this._settings.set_strv('visible-fans', fans.map(f => f.key));
+            const active = fans.filter(f => f.value > 0);
+            const init = (active.length > 0 ? active : fans).slice(0, 2);
+            this._syncing = true;
+            this._settings.set_strv('visible-fans', init.map(f => f.key));
             this._settings.set_boolean('selection-initialized', true);
+            this._syncing = false;
+            this._fp = '';
         }
         this._lastFans = fans;
         this._lastTemps = temps;
@@ -399,13 +403,33 @@ class FanIndicator extends PanelMenu.Button {
         }
     }
 
+    _syncMenuSwitches() {
+        const visibleFans = new Set(this._settings.get_strv('visible-fans'));
+        for (const [key, ui] of this._uiFanMap) {
+            const on = visibleFans.has(key);
+            if (ui.menuItem.state !== on)
+                ui.menuItem.setToggleState(on);
+        }
+
+        if (this._uiSysTemp) {
+            const on = this._settings.get_boolean('show-system-temperature');
+            if (this._uiSysTemp.state !== on)
+                this._uiSysTemp.setToggleState(on);
+        }
+
+        const displayedTemps = new Set(this._settings.get_strv('displayed-temps'));
+        for (const [key, ui] of this._uiTempMap) {
+            const on = displayedTemps.has(key);
+            if (ui.menuItem.state !== on)
+                ui.menuItem.setToggleState(on);
+        }
+    }
+
     _rebuildUi(fans, temps) {
-        this._box.destroy_all_children();
         this.menu.removeAll();
         this._uiFanMap.clear();
         this._uiTempMap.clear();
-        this._panelTempMap.clear();
-        this._panelTempsLabel = null;
+        this._uiSysTemp = null;
 
         // Purge stale fan states
         const active = new Set(fans.map(f => f.key));
@@ -413,7 +437,10 @@ class FanIndicator extends PanelMenu.Button {
             if (!active.has(k)) delete this._fanStates[k];
 
         if (fans.length === 0 && temps.length === 0) {
-            this._showFallback();
+            this.menu.addMenuItem(new PopupMenu.PopupMenuItem(
+                'No hwmon sensors detected. Install lm-sensors and run sensors-detect.'));
+            this._rebuildPanel(fans, temps);
+            this._uiReady = false;
             return;
         }
 
@@ -441,26 +468,11 @@ class FanIndicator extends PanelMenu.Button {
             });
             this.menu.addMenuItem(mi);
 
-            const ui = {label: fan.label, menuItem: mi,
-                        hasPanel: false, unit, panelLabel: null,
-                        lastValue: fan.value};
-
-            if (visibleFans.has(fan.key)) {
-                const ico = new St.Icon({gicon: this._gicon,
-                    style_class: 'system-status-icon'});
-                ico.set_pivot_point(0.5, 0.5);
-
-                const lbl = new St.Label({text: `${fan.value}${unit}`,
-                    y_align: Clutter.ActorAlign.CENTER,
-                    style: 'margin-left:4px;margin-right:12px;font-weight:bold;'});
-
-                this._box.add_child(ico);
-                this._box.add_child(lbl);
-                this._fanStates[fan.key].iconActor = ico;
-                ui.panelLabel = lbl;
-                ui.hasPanel = true;
-            }
-            this._uiFanMap.set(fan.key, ui);
+            this._uiFanMap.set(fan.key, {
+                label: fan.label, menuItem: mi,
+                hasPanel: false, unit, panelLabel: null,
+                lastValue: fan.value,
+            });
         }
 
         if (fans.length === 0 && temps.length > 0) {
@@ -522,11 +534,61 @@ class FanIndicator extends PanelMenu.Button {
             });
         }
 
-        if (temps.length > 0) {
-            const sysT = this._calculateSystemTemp(temps);
-            const col = this._getTempColor(sysT);
+        this._rebuildPanel(fans, temps);
+        this._uiReady = true;
+    }
 
+    _rebuildPanel(fans, temps) {
+        this._box.destroy_all_children();
+        this._panelTempMap.clear();
+        this._panelTempIcon = null;
+        this._panelTempsLabel = null;
+
+        for (const k in this._fanStates)
+            this._fanStates[k].iconActor = null;
+        for (const ui of this._uiFanMap.values()) {
+            ui.panelLabel = null;
+            ui.hasPanel = false;
+        }
+
+        if (fans.length === 0 && temps.length === 0) {
+            this._box.add_child(new St.Label({
+                text: '⚠️ No Sensors',
+                y_align: Clutter.ActorAlign.CENTER,
+                style: 'font-weight:bold;color:#ff3333;',
+            }));
+            return;
+        }
+
+        const visibleFans = new Set(this._settings.get_strv('visible-fans'));
+        for (const fan of fans) {
+            if (!visibleFans.has(fan.key)) continue;
+            const unit = fan.isPercentage ? '%' : ' RPM';
+
+            const ico = new St.Icon({gicon: this._gicon,
+                style_class: 'system-status-icon'});
+            ico.set_pivot_point(0.5, 0.5);
+
+            const lbl = new St.Label({text: `${fan.value}${unit}`,
+                y_align: Clutter.ActorAlign.CENTER,
+                style: 'margin-left:4px;margin-right:12px;font-weight:bold;'});
+
+            this._box.add_child(ico);
+            this._box.add_child(lbl);
+            if (this._fanStates[fan.key])
+                this._fanStates[fan.key].iconActor = ico;
+            const ui = this._uiFanMap.get(fan.key);
+            if (ui) {
+                ui.panelLabel = lbl;
+                ui.hasPanel = true;
+            }
+        }
+
+        if (temps.length > 0) {
             if (this._settings.get_boolean('show-system-temperature')) {
+                const sysT = this._calculateSystemTemp(temps);
+                const col = this._getTempColor(sysT);
+
                 this._panelTempIcon = new St.Icon({
                     icon_name: 'temperature-symbolic',
                     style_class: 'system-status-icon',
@@ -543,6 +605,7 @@ class FanIndicator extends PanelMenu.Button {
                 this._box.add_child(this._panelTempsLabel);
             }
 
+            const displayedTemps = new Set(this._settings.get_strv('displayed-temps'));
             for (const t of temps) {
                 if (!displayedTemps.has(t.key)) continue;
                 const tempCol = this._getTempColor(t.value);
@@ -567,8 +630,6 @@ class FanIndicator extends PanelMenu.Button {
             this._box.add_child(new St.Icon({
                 gicon: this._gicon, style_class: 'system-status-icon'}));
         }
-
-        this._uiReady = true;
     }
 
     _updateUi(fans, temps) {
@@ -601,12 +662,14 @@ class FanIndicator extends PanelMenu.Button {
             dirty = true;
         }
 
-        if (dirty && this._panelTempsLabel) {
+        if (dirty && (this._panelTempsLabel || this._uiSysTemp)) {
             const sysT = this._calculateSystemTemp(temps);
             const col = this._getTempColor(sysT);
-            this._panelTempsLabel.set_text(`${sysT}°C`);
-            this._panelTempsLabel.set_style(
-                `margin-left:2px;font-weight:bold;color:${col};`);
+            if (this._panelTempsLabel) {
+                this._panelTempsLabel.set_text(`${sysT}°C`);
+                this._panelTempsLabel.set_style(
+                    `margin-left:2px;font-weight:bold;color:${col};`);
+            }
             if (this._panelTempIcon)
                 this._panelTempIcon.set_style(`margin-left:6px;color:${col};`);
             if (this._uiSysTemp) {
@@ -634,25 +697,13 @@ class FanIndicator extends PanelMenu.Button {
         }
     }
 
-    _showFallback() {
-        this._box.destroy_all_children();
-        this.menu.removeAll();
-        this._box.add_child(new St.Label({
-            text: '⚠️ No Sensors',
-            y_align: Clutter.ActorAlign.CENTER,
-            style: 'font-weight:bold;color:#ff3333;',
-        }));
-        this.menu.addMenuItem(new PopupMenu.PopupMenuItem(
-            'No hwmon sensors detected. Install lm-sensors and run sensors-detect.'));
-        this._uiReady = false;
-    }
-
     destroy() {
         this._dead = true;
         if (this._selectionChangedId) {
             this._settings.disconnect(this._selectionChangedId);
             this._selectionChangedId = null;
         }
+        this._settings = null;
         if (this._pollId) {
             GLib.Source.remove(this._pollId);
             this._pollId = null;

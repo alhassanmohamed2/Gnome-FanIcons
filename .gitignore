@@ -1,2 +1,3 @@
 # Generated locally by glib-compile-schemas. GNOME 46+ compiles schemas on install.
 schemas/gschemas.compiled
+*.shell-extension.zip
